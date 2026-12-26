@@ -19,7 +19,7 @@ env:
 jobs:
   single:
     name: one test, every date
-    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') && !contains(github.event.head_commit.message, '[entries2]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -104,7 +104,7 @@ jobs:
 
   suite:
     name: make check at ${{ matrix.at }}
-    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') && !contains(github.event.head_commit.message, '[entries2]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     strategy:
@@ -256,3 +256,68 @@ jobs:
             done
           done
           true
+
+  entries2:
+    name: ${{ matrix.g.file }} ${{ matrix.g.names }}
+    if: ${{ contains(github.event.head_commit.message, '[entries2]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        g:
+          - {file: os-check-linux, names: "lms-xmss-verify-only sha3-user-block", api: "no"}
+          - {file: pq-all, names: "lms-slhdsa-no-hash-raw lms-shake256-no-sha256-192 all-pq-verify-only-noasm", api: "no"}
+          - {file: pq-all, names: "all-pq-quic", api: "no"}
+          - {file: enterprise, names: "enterprise", api: "yes"}
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool build-essential bubblewrap faketime
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Build (real clock)
+        run: |
+          .github/scripts/parallel-make-check.py --build-only --no-fail-fast --timeout=45 \
+            --private-dir=certs .github/configs/${{ matrix.g.file }}.json ${{ matrix.g.names }}
+      - name: One test per fixture, around the end of each
+        if: always()
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          one() {  # entry, test, date
+            for n in 1 2; do
+              f="$RUNNER_TEMP/out/$1--$2--$(echo "$3" | tr ' :@' '___')--run$n.log"
+              ( cd "build-$1" && LD_PRELOAD="$FT" FAKETIME="$3" DONT_FAKE_MONOTONIC=1 ./tests/unit.test "-$2" ) > "$f" 2>&1; rc=$?
+              what=$(/usr/bin/grep -m1 -E "passed|skipped|result:" "$f" | tr -s ' ')
+              echo "ENTRY2 | ${{ matrix.g.file }} | $1 | $2 | $3 | run $n | exit $rc | $what"
+            done
+          }
+          for e in ${{ matrix.g.names }}; do
+            one "$e" test_rfc9802_lms_x509_verify "@2027-05-05 12:00:00"
+            one "$e" test_rfc9802_lms_x509_verify "@2027-05-07 12:00:00"
+            one "$e" test_wolfSSL_CertManagerNameConstraint5 "@2028-08-09 12:00:00"
+            one "$e" test_wolfSSL_CertManagerNameConstraint5 "@2028-08-10 12:00:00"
+          done
+          cat "$RUNNER_TEMP"/out/*NameConstraint5--_2028-08-10*run1.log
+      - name: All API tests at several dates
+        if: ${{ always() && matrix.g.api == 'yes' }}
+        timeout-minutes: 30
+        run: |
+          set +e
+          cd build-${{ matrix.g.names }}
+          for at in "+0" "@2027-05-05 12:00:00" "@2027-05-07 12:00:00" "@2028-12-31 12:00:00"; do
+            f="$RUNNER_TEMP/out/api--$(echo "$at" | tr ' :@+' '____').log"
+            LD_PRELOAD="$FT" FAKETIME="$at" DONT_FAKE_MONOTONIC=1 timeout 420 bwrap --unshare-net --dev-bind / / ./tests/unit.test --api > "$f" 2>&1; rc=$?
+            echo "API | $at | exit $rc | $(/usr/bin/grep 'Failed/Skipped' "$f")"
+            sed -n '/^FAILURES:/,/End API/p' "$f" | sed "s/^/API-FAIL | $at | /"
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: entries2-${{ strategy.job-index }}
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/out
+            build-*/make-check.log
+          if-no-files-found: ignore
