@@ -19,7 +19,7 @@ env:
 jobs:
   single:
     name: one test, every date
-    if: ${{ !contains(github.event.head_commit.message, '[entries]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -104,7 +104,7 @@ jobs:
 
   suite:
     name: make check at ${{ matrix.at }}
-    if: ${{ !contains(github.event.head_commit.message, '[entries]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     strategy:
@@ -229,3 +229,30 @@ jobs:
           retention-days: 30
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
+
+  repro:
+    name: plain build, the steps of the report
+    if: ${{ contains(github.event.head_commit.message, '[repro]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool build-essential faketime
+      - name: Build
+        run: |
+          (./autogen.sh && ./configure --enable-lms --enable-xmss --prefix="$RUNNER_TEMP/inst" && make && make install) > "$RUNNER_TEMP/build.txt" 2>&1 || { tail -n 60 "$RUNNER_TEMP/build.txt"; exit 1; }
+          gcc -I"$RUNNER_TEMP/inst/include" proofclock/loadflag.c -o "$RUNNER_TEMP/loadflag" -L"$RUNNER_TEMP/inst/lib" -lwolfssl -Wl,-rpath,"$RUNNER_TEMP/inst/lib"
+      - name: Run
+        run: |
+          set +e
+          openssl x509 -inform der -in certs/lms/bc_lms_native_bc_root.der -noout -enddate
+          for n in 1 2; do
+            for at in "@2027-05-05 12:00:00" "@2027-05-07 12:00:00"; do
+              LD_PRELOAD="$FT" FAKETIME="$at" DONT_FAKE_MONOTONIC=1 ./tests/unit.test -test_rfc9802_lms_x509_verify
+              echo "REPRO | $at | run $n | exit $?"
+              LD_PRELOAD="$FT" FAKETIME="$at" DONT_FAKE_MONOTONIC=1 "$RUNNER_TEMP/loadflag" certs/lms/bc_lms_native_bc_root.der | sed "s/^/FLAG | $at | run $n | /"
+            done
+          done
+          true
