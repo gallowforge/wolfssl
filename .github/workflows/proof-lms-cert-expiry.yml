@@ -19,7 +19,7 @@ env:
 jobs:
   single:
     name: one test, every date
-    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') && !contains(github.event.head_commit.message, '[entries2]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') && !contains(github.event.head_commit.message, '[entries2]') && !contains(github.event.head_commit.message, '[acert]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -104,7 +104,7 @@ jobs:
 
   suite:
     name: make check at ${{ matrix.at }}
-    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') && !contains(github.event.head_commit.message, '[entries2]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[repro]') && !contains(github.event.head_commit.message, '[entries2]') && !contains(github.event.head_commit.message, '[acert]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     strategy:
@@ -172,7 +172,7 @@ jobs:
 
   entries:
     name: the same test in other CI entries that build LMS
-    if: ${{ contains(github.event.head_commit.message, '[entries]') }}
+    if: ${{ contains(github.event.head_commit.message, '[entries]') && !contains(github.event.head_commit.message, '[acert]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -232,7 +232,7 @@ jobs:
 
   repro:
     name: plain build, the steps of the report
-    if: ${{ contains(github.event.head_commit.message, '[repro]') }}
+    if: ${{ contains(github.event.head_commit.message, '[repro]') && !contains(github.event.head_commit.message, '[acert]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -259,7 +259,7 @@ jobs:
 
   entries2:
     name: ${{ matrix.g.file }} ${{ matrix.g.names }}
-    if: ${{ contains(github.event.head_commit.message, '[entries2]') }}
+    if: ${{ contains(github.event.head_commit.message, '[entries2]') && !contains(github.event.head_commit.message, '[acert]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     strategy:
@@ -321,3 +321,32 @@ jobs:
             ${{ runner.temp }}/out
             build-*/make-check.log
           if-no-files-found: ignore
+
+  acert:
+    name: attribute certificate and name constraint fixtures, at their end dates
+    if: ${{ contains(github.event.head_commit.message, '[acert]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool build-essential bubblewrap faketime
+      - name: Build the enterprise entry (real clock)
+        run: |
+          .github/scripts/parallel-make-check.py --build-only --timeout=20 \
+            --private-dir=certs .github/configs/enterprise.json enterprise
+      - name: Run
+        run: |
+          set +e
+          cd build-enterprise
+          for t in test_wolfSSL_X509_ACERT_verify test_wolfSSL_CertManagerNameConstraint5; do
+            for at in "+0" "@2028-01-01 04:59:00" "@2028-01-01 05:01:00" "@2028-08-09 20:41:00" "@2028-08-09 20:42:00"; do
+              for n in 1 2; do
+                LD_PRELOAD="$FT" FAKETIME="$at" DONT_FAKE_MONOTONIC=1 ./tests/unit.test -$t > out.txt 2>&1; rc=$?
+                echo "ACERT | $t | $at | run $n | exit $rc | $(/usr/bin/grep -m1 -E 'passed|skipped|result:' out.txt | tr -s ' ')"
+              done
+            done
+            LD_PRELOAD="$FT" FAKETIME="@2028-01-01 05:01:00" DONT_FAKE_MONOTONIC=1 ./tests/unit.test -$t
+          done
+          true
