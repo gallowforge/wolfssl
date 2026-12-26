@@ -19,6 +19,7 @@ env:
 jobs:
   single:
     name: one test, every date
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -103,6 +104,7 @@ jobs:
 
   suite:
     name: make check at ${{ matrix.at }}
+    if: ${{ !contains(github.event.head_commit.message, '[entries]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     strategy:
@@ -166,4 +168,64 @@ jobs:
           path: |
             ${{ runner.temp }}/out
             build-*/make-check.log
+          if-no-files-found: ignore
+
+  entries:
+    name: the same test in other CI entries that build LMS
+    if: ${{ contains(github.event.head_commit.message, '[entries]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool build-essential bubblewrap faketime
+      - name: Build each entry (real clock), then run the one test on 5 May and 7 May 2027
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/done"
+          cells() {  # $1 = name of the config file the entries came from
+            for d in build-*/; do
+              [ -d "$d" ] || continue
+              name="${d#build-}"; name="${name%/}"
+              if [ ! -e "$d/tests/unit.test" ]; then
+                echo "ENTRY | $1 | $name | no tests/unit.test (build failed or not built)"
+                mv "$d" "$RUNNER_TEMP/done/$1--$name"
+                continue
+              fi
+              in=no
+              /usr/bin/grep -q -a "bc_lms_native_bc_root.der" "$d/tests/.libs/unit.test" "$d/tests/unit.test" 2>/dev/null && in=yes
+              for at in "@2027-05-05 12:00:00" "@2027-05-07 12:00:00"; do
+                for n in 1 2; do
+                  f="$RUNNER_TEMP/out/$1--$name--$(echo "$at" | tr ' :@' '___')--run$n.log"
+                  ( cd "$d" && LD_PRELOAD="$FT" FAKETIME="$at" DONT_FAKE_MONOTONIC=1 \
+                      ./tests/unit.test -test_rfc9802_lms_x509_verify ) > "$f" 2>&1; rc=$?
+                  what=$(/usr/bin/grep -m1 -E "passed|skipped|result:" "$f" | tr -s ' ')
+                  echo "ENTRY | $1 | $name | file name in test binary: $in | $at | run $n | exit $rc | $what"
+                done
+              done
+              mv "$d" "$RUNNER_TEMP/done/$1--$name"
+            done
+          }
+          S=.github/scripts/parallel-make-check.py
+          $S --build-only --no-fail-fast --timeout=30 proofclock/cryptocb-only-configs.json \
+            lms lms-xmss lms-xmss-verify-only lms-xmss-onlycb-no-swdev lms-xmss-swdev \
+            lms-xmss-only-pk only keygen-sw-fallback all
+          cells cryptocb-only
+          $S --build-only --no-fail-fast --timeout=30 .github/configs/os-check-linux.json \
+            lms-xmss-verify-only sha3-user-block
+          cells os-check-linux
+          $S --build-only --no-fail-fast --timeout=30 .github/configs/enterprise.json enterprise
+          cells enterprise
+          $S --build-only --no-fail-fast --timeout=30 .github/configs/pq-all.json \
+            lms-slhdsa-no-hash-raw lms-shake256-no-sha256-192 all-pq-verify-only-noasm all-pq-quic
+          cells pq-all
+          echo "==== done"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: entries
+          retention-days: 30
+          path: ${{ runner.temp }}/out
           if-no-files-found: ignore
