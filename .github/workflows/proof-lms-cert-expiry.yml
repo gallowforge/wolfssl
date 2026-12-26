@@ -1,0 +1,169 @@
+name: proof-lms-cert-expiry
+
+# Builds the lms-xmss-swdev entry of cryptocb-only.yml the way that workflow
+# does (parallel-make-check.py, same configure flags), then runs the tests
+# again with only the clock moved (libfaketime around the test command).
+
+on:
+  push:
+    branches: [proof-lms-cert-expiry]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FT: /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1
+  TZ: UTC
+
+jobs:
+  single:
+    name: one test, every date
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool build-essential bubblewrap faketime
+      - name: Allow unprivileged user namespaces (for bwrap)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Certificate dates
+        run: |
+          sha256sum certs/lms/bc_lms_native_bc_root.der
+          openssl x509 -inform der -in certs/lms/bc_lms_native_bc_root.der -noout -subject -issuer -startdate -enddate 2>&1 || true
+      - name: Build and make check, real clock (as cryptocb-only.yml does)
+        run: |
+          date -u
+          .github/scripts/parallel-make-check.py --timeout=44 --deadline=55 \
+            --private-dir=certs proofclock/configs.json
+      - name: Show that the preload moves time()
+        run: |
+          gcc -o "$RUNNER_TEMP/clock" proofclock/clock.c
+          echo "no preload:"; "$RUNNER_TEMP/clock"
+          for at in "+0" "@2027-05-05 12:00:00" "@2027-05-06 08:50:00" "@2027-05-06 08:51:00" "@2027-05-07 12:00:00" "@2040-01-01 12:00:00"; do
+            echo "FAKETIME=$at:"
+            LD_PRELOAD="$FT" FAKETIME="$at" DONT_FAKE_MONOTONIC=1 "$RUNNER_TEMP/clock"
+          done
+      - name: test_rfc9802_lms_x509_verify at every date, twice
+        run: |
+          set +e
+          cd build-lms-xmss-swdev
+          mkdir -p "$RUNNER_TEMP/out"
+          : > "$RUNNER_TEMP/out/table.txt"
+          run_cell() {  # $1 label, $2 FAKETIME value or "none", $3 run number
+            f="$RUNNER_TEMP/out/single-$(echo "$1" | tr ' :@+' '____')-run$3.log"
+            echo "::group::$1 run $3"
+            if [ "$2" = none ]; then
+              ./tests/unit.test -test_rfc9802_lms_x509_verify > "$f" 2>&1; rc=$?
+            else
+              LD_PRELOAD="$FT" FAKETIME="$2" DONT_FAKE_MONOTONIC=1 \
+                ./tests/unit.test -test_rfc9802_lms_x509_verify > "$f" 2>&1; rc=$?
+            fi
+            cat "$f"
+            echo "::endgroup::"
+            echo "CELL | $1 | run $3 | exit $rc" | tee -a "$RUNNER_TEMP/out/table.txt"
+          }
+          for n in 1 2; do
+            run_cell "real clock" none $n
+            run_cell "preload +0" "+0" $n
+            run_cell "2027-05-05 12:00:00" "@2027-05-05 12:00:00" $n
+            run_cell "2027-05-06 08:50:00" "@2027-05-06 08:50:00" $n
+            run_cell "2027-05-06 08:51:00" "@2027-05-06 08:51:00" $n
+            run_cell "2027-05-07 12:00:00" "@2027-05-07 12:00:00" $n
+            run_cell "2040-01-01 12:00:00" "@2040-01-01 12:00:00" $n
+          done
+          echo "==== table"
+          cat "$RUNNER_TEMP/out/table.txt"
+      - name: Group lms at the two dates around the end
+        if: always()
+        run: |
+          set +e
+          cd build-lms-xmss-swdev
+          for at in "@2027-05-05 12:00:00" "@2027-05-07 12:00:00"; do
+            f="$RUNNER_TEMP/out/group-lms-$(echo "$at" | tr ' :@+' '____').log"
+            LD_PRELOAD="$FT" FAKETIME="$at" DONT_FAKE_MONOTONIC=1 \
+              ./tests/unit.test --group lms > "$f" 2>&1; rc=$?
+            echo "::group::group lms at $at"
+            tail -n 120 "$f"
+            echo "::endgroup::"
+            echo "GROUP | lms | $at | exit $rc"
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: single
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/out
+            build-*/make-check.log
+            build-*/test-suite.log
+          if-no-files-found: ignore
+
+  suite:
+    name: make check at ${{ matrix.at }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [now, "2027-05-05 12:00:00", "2027-05-07 12:00:00", "2028-12-31 12:00:00", "2040-01-01 12:00:00"]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool build-essential bubblewrap faketime
+      - name: Allow unprivileged user namespaces (for bwrap)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Build and make check, real clock (as cryptocb-only.yml does)
+        run: |
+          date -u
+          .github/scripts/parallel-make-check.py --timeout=44 --deadline=55 \
+            --private-dir=certs proofclock/configs.json
+          mkdir -p "$RUNNER_TEMP/out/real"
+          cp build-lms-xmss-swdev/test-suite.log "$RUNNER_TEMP/out/real/" || true
+          cp build-lms-xmss-swdev/scripts/*.log "$RUNNER_TEMP/out/real/" 2>/dev/null || true
+      - name: make check with the clock at ${{ matrix.at }}, twice
+        if: always()
+        run: |
+          set +e
+          gcc -o "$RUNNER_TEMP/clock" proofclock/clock.c
+          cd build-lms-xmss-swdev
+          for n in 1 2; do
+            if [ "${{ matrix.at }}" = now ]; then
+              off=0
+            else
+              off=$(( $(date -u -d "${{ matrix.at }}" +%s) - $(date -u +%s) ))
+            fi
+            export LD_PRELOAD="$FT" FAKETIME="+${off}s" DONT_FAKE_MONOTONIC=1 NO_FAKE_STAT=1
+            echo "run $n: FAKETIME=$FAKETIME"; "$RUNNER_TEMP/clock"
+            make check > "$RUNNER_TEMP/out/make-check-run$n.txt" 2>&1; rc=$?
+            unset LD_PRELOAD FAKETIME
+            d="$RUNNER_TEMP/out/run$n"; mkdir -p "$d"
+            cp test-suite.log "$d/" || true
+            cp scripts/*.log "$d/" 2>/dev/null || true
+            cp testsuite/*.log tests/*.log wolfcrypt/test/*.log "$d/" 2>/dev/null || true
+            echo "::group::make check run $n (tail)"
+            tail -n 60 "$RUNNER_TEMP/out/make-check-run$n.txt"
+            echo "::endgroup::"
+            echo "SUITE | ${{ matrix.at }} | run $n | make check exit $rc"
+            /usr/bin/grep -E "^(PASS|FAIL|SKIP|XFAIL|XPASS|ERROR):" "$RUNNER_TEMP/out/make-check-run$n.txt" | sed "s/^/SUITE-LINE | run $n | /"
+            /usr/bin/grep -h -E "^# (TOTAL|PASS|SKIP|XFAIL|FAIL|XPASS|ERROR):" "$RUNNER_TEMP/out/make-check-run$n.txt" | sed "s/^/SUITE-SUM | run $n | /"
+          done
+          echo "==== failing API tests by name, per run"
+          for n in 1 2; do
+            for f in "$RUNNER_TEMP/out/run$n"/*.log; do
+              /usr/bin/grep -H -n -E "failed|FAIL|Expect" "$f" | head -n 200 | sed "s/^/DETAIL | run $n | /" || true
+            done
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: suite-${{ strategy.job-index }}
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/out
+            build-*/make-check.log
+          if-no-files-found: ignore

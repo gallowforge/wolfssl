@@ -1,0 +1,23 @@
+{"base": {"minutes": 4, "configure": [
+  "--enable-swdev", "--enable-cryptocb", "--enable-ecc",
+  "--enable-rsa", "--enable-dh", "--enable-aesgcm",
+  "--enable-aesccm", "--enable-aesctr", "--enable-aescfb",
+  "--enable-aeskeywrap=padding", "--enable-aessiv", "--enable-aesofb",
+  "--enable-aesxts", "--enable-aesxts-stream", "--enable-camellia",
+  "--enable-chacha",
+  "--enable-poly1305", "--enable-sha", "--enable-sha3",
+  "--enable-shake128", "--enable-shake256", "--enable-blake2",
+  "--enable-blake2s", "--enable-hkdf", "--enable-hashdrbg",
+  "--enable-hashflags", "--enable-curve25519", "--enable-ed25519",
+  "--enable-curve448", "--enable-ed448", "--enable-mlkem",
+  "--enable-mldsa", "--enable-scrypt", "--enable-pwdbased",
+  "--enable-pkcs7", "--enable-pkcs12", "--enable-certgen",
+  "--enable-certreq", "--enable-certext", "--enable-keygen",
+  "--enable-asn=all", "--enable-cmac", "--enable-xchacha",
+  "--enable-crl", "--enable-ocsp", "--enable-ocspstapling",
+  "--enable-ocspstapling2", "--enable-dtls", "--enable-dtls13",
+  "--enable-tls13"]},
+ "configs": [
+  {"name": "lms-xmss-swdev", "minutes": 4.0,
+   "configure": ["--enable-lms", "--enable-xmss"]}
+ ]}
